@@ -637,6 +637,259 @@ func TestOutlineOfDisplaysTableImagesAsMarkdownPlaceholders(t *testing.T) {
 	}
 }
 
+func TestExtractSplitsParagraphAtTextWrappingLineBreaks(t *testing.T) {
+	documentXML := `<?xml version="1.0" encoding="UTF-8"?>` +
+		`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:body>` +
+		`<w:p w14:paraId="11111111"><w:pPr><w:spacing w:before="320" w:after="120"/></w:pPr>` +
+		`<w:r><w:t>第一段</w:t></w:r>` +
+		`<w:r><w:rPr><w:b/></w:rPr><w:br w:type="textWrapping"/></w:r>` +
+		`<w:r><w:t>第二段</w:t></w:r>` +
+		`</w:p>` +
+		`<w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr>` +
+		`</w:body></w:document>`
+
+	snapshot, err := Extract(context.Background(), bytes.NewReader(docxWithDocumentXML(t, documentXML)))
+	if err != nil {
+		t.Fatalf("Extract returned error: %v", err)
+	}
+	if len(snapshot.Document.Blocks) != 3 {
+		t.Fatalf("blocks = %d, want 2 paragraph blocks and 1 section block", len(snapshot.Document.Blocks))
+	}
+
+	first := snapshot.Document.Blocks[0]
+	second := snapshot.Document.Blocks[1]
+	if first.Type != BlockTypeParagraph || second.Type != BlockTypeParagraph {
+		t.Fatalf("block types = %s, %s, want paragraphs", first.Type, second.Type)
+	}
+	if first.Text != "第一段" || second.Text != "第二段" {
+		t.Fatalf("block texts = %q, %q, want split paragraph texts", first.Text, second.Text)
+	}
+	for _, block := range []SnapshotBlock{first, second} {
+		if !strings.Contains(block.XML, `<w:spacing w:before="320" w:after="120"/>`) {
+			t.Fatalf("block xml = %s, want paragraph properties copied", block.XML)
+		}
+		if strings.Contains(block.XML, "<w:br") {
+			t.Fatalf("block xml = %s, want line break consumed", block.XML)
+		}
+	}
+	if !strings.Contains(first.XML, `w14:paraId="11111111"`) {
+		t.Fatalf("first block xml = %s, want original paragraph id", first.XML)
+	}
+	if strings.Contains(second.XML, "w14:paraId") {
+		t.Fatalf("second block xml = %s, want duplicate paragraph id removed", second.XML)
+	}
+}
+
+func TestExtractSplitsRunThatContainsLineBreak(t *testing.T) {
+	documentXML := `<?xml version="1.0" encoding="UTF-8"?>` +
+		`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>` +
+		`<w:p><w:r><w:rPr><w:b/><w:sz w:val="24"/></w:rPr><w:t>前</w:t><w:br/><w:t>后</w:t></w:r></w:p>` +
+		`<w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr>` +
+		`</w:body></w:document>`
+
+	snapshot, err := Extract(context.Background(), bytes.NewReader(docxWithDocumentXML(t, documentXML)))
+	if err != nil {
+		t.Fatalf("Extract returned error: %v", err)
+	}
+	if len(snapshot.Document.Blocks) != 3 {
+		t.Fatalf("blocks = %d, want 2 paragraph blocks and 1 section block", len(snapshot.Document.Blocks))
+	}
+
+	first := snapshot.Document.Blocks[0]
+	second := snapshot.Document.Blocks[1]
+	if first.Text != "前" || second.Text != "后" {
+		t.Fatalf("block texts = %q, %q, want split run texts", first.Text, second.Text)
+	}
+	for _, block := range []SnapshotBlock{first, second} {
+		if !strings.Contains(block.XML, `<w:b/>`) || !strings.Contains(block.XML, `<w:sz w:val="24"/>`) {
+			t.Fatalf("block xml = %s, want run properties copied to every fragment", block.XML)
+		}
+	}
+}
+
+func TestExtractSplitsParagraphAtCarriageReturn(t *testing.T) {
+	documentXML := `<?xml version="1.0" encoding="UTF-8"?>` +
+		`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>` +
+		`<w:p><w:r><w:t>前</w:t><w:cr/><w:t>后</w:t></w:r></w:p>` +
+		`<w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr>` +
+		`</w:body></w:document>`
+
+	snapshot, err := Extract(context.Background(), bytes.NewReader(docxWithDocumentXML(t, documentXML)))
+	if err != nil {
+		t.Fatalf("Extract returned error: %v", err)
+	}
+	if len(snapshot.Document.Blocks) != 3 {
+		t.Fatalf("blocks = %d, want 2 paragraph blocks and 1 section block", len(snapshot.Document.Blocks))
+	}
+	if snapshot.Document.Blocks[0].Text != "前" || snapshot.Document.Blocks[1].Text != "后" {
+		t.Fatalf("block texts = %q, %q, want split carriage return texts", snapshot.Document.Blocks[0].Text, snapshot.Document.Blocks[1].Text)
+	}
+}
+
+func TestExtractKeepsPageBreakParagraphIntact(t *testing.T) {
+	documentXML := `<?xml version="1.0" encoding="UTF-8"?>` +
+		`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>` +
+		`<w:p><w:r><w:t>前</w:t><w:br w:type="page"/><w:t>后</w:t></w:r></w:p>` +
+		`<w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr>` +
+		`</w:body></w:document>`
+
+	snapshot, err := Extract(context.Background(), bytes.NewReader(docxWithDocumentXML(t, documentXML)))
+	if err != nil {
+		t.Fatalf("Extract returned error: %v", err)
+	}
+	if len(snapshot.Document.Blocks) != 2 {
+		t.Fatalf("blocks = %d, want 1 paragraph block and 1 section block", len(snapshot.Document.Blocks))
+	}
+	block := snapshot.Document.Blocks[0]
+	if block.Text != "前后" {
+		t.Fatalf("block text = %q, want page break excluded from text", block.Text)
+	}
+	if !strings.Contains(block.XML, `<w:br w:type="page"/>`) {
+		t.Fatalf("block xml = %s, want page break preserved", block.XML)
+	}
+}
+
+func TestExtractProjectsLineBreaksIntoTextForNumberedParagraph(t *testing.T) {
+	documentXML := `<?xml version="1.0" encoding="UTF-8"?>` +
+		`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>` +
+		`<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>` +
+		`<w:r><w:t>前</w:t><w:br/><w:t>后</w:t></w:r></w:p>` +
+		`<w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr>` +
+		`</w:body></w:document>`
+	numberingXML := `<?xml version="1.0" encoding="UTF-8"?>` +
+		`<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">` +
+		`<w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:lvlText w:val="%1"/></w:lvl></w:abstractNum>` +
+		`<w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>` +
+		`</w:numbering>`
+
+	snapshot, err := Extract(context.Background(), bytes.NewReader(docxWithDocumentAndNumberingXML(t, documentXML, numberingXML)))
+	if err != nil {
+		t.Fatalf("Extract returned error: %v", err)
+	}
+	if len(snapshot.Document.Blocks) != 2 {
+		t.Fatalf("blocks = %d, want numbered paragraph kept as one block", len(snapshot.Document.Blocks))
+	}
+	block := snapshot.Document.Blocks[0]
+	if block.Text != "前\n后" {
+		t.Fatalf("block text = %q, want line break projected into text", block.Text)
+	}
+	if !strings.Contains(block.XML, "<w:br") {
+		t.Fatalf("block xml = %s, want line break preserved", block.XML)
+	}
+}
+
+func TestExtractKeepsParagraphWithSectionBreakPropertyIntact(t *testing.T) {
+	documentXML := `<?xml version="1.0" encoding="UTF-8"?>` +
+		`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>` +
+		`<w:p><w:pPr><w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr></w:pPr>` +
+		`<w:r><w:t>前</w:t><w:br/><w:t>后</w:t></w:r></w:p>` +
+		`</w:body></w:document>`
+
+	snapshot, err := Extract(context.Background(), bytes.NewReader(docxWithDocumentXML(t, documentXML)))
+	if err != nil {
+		t.Fatalf("Extract returned error: %v", err)
+	}
+	if len(snapshot.Document.Blocks) != 1 {
+		t.Fatalf("blocks = %d, want paragraph with section property kept as one block", len(snapshot.Document.Blocks))
+	}
+	if snapshot.Document.Blocks[0].Text != "前\n后" {
+		t.Fatalf("block text = %q, want line break projected into text", snapshot.Document.Blocks[0].Text)
+	}
+}
+
+func TestApplyRejectsManualNumberingEditOnParagraphWithExplicitBreak(t *testing.T) {
+	documentXML := `<?xml version="1.0" encoding="UTF-8"?>` +
+		`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>` +
+		`<w:p><w:r><w:t>前</w:t><w:br w:type="page"/><w:t>后</w:t></w:r></w:p>` +
+		`<w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr>` +
+		`</w:body></w:document>`
+
+	snapshot, err := Extract(context.Background(), bytes.NewReader(docxWithDocumentXML(t, documentXML)))
+	if err != nil {
+		t.Fatalf("Extract returned error: %v", err)
+	}
+	layout := completeLayoutFromSnapshot(snapshot)
+	layout.Edits = []Edit{{
+		BlockID:         "block-0001",
+		ManualNumbering: &ManualNumberingEdit{Text: "一、标题"},
+	}}
+
+	if _, err := Apply(context.Background(), snapshot, layout); err == nil || !strings.Contains(err.Error(), "single-line paragraph") {
+		t.Fatalf("Apply error = %v, want single-line paragraph rejection", err)
+	}
+}
+
+func TestApplyManualNumberingEditOnSplitParagraphOnlyRebuildsTargetLine(t *testing.T) {
+	documentXML := `<?xml version="1.0" encoding="UTF-8"?>` +
+		`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>` +
+		`<w:p><w:r><w:t>第一段</w:t></w:r><w:r><w:br/></w:r>` +
+		`<w:r><w:t>标题</w:t></w:r><w:r><w:br/></w:r>` +
+		`<w:r><w:t>第三段</w:t></w:r></w:p>` +
+		`<w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr>` +
+		`</w:body></w:document>`
+
+	snapshot, err := Extract(context.Background(), bytes.NewReader(docxWithDocumentXML(t, documentXML)))
+	if err != nil {
+		t.Fatalf("Extract returned error: %v", err)
+	}
+	layout := completeLayoutFromSnapshot(snapshot)
+	layout.Edits = []Edit{{
+		BlockID:         "block-0002",
+		ManualNumbering: &ManualNumberingEdit{Text: "一、标题", Style: ManualNumberingStyleHeading},
+	}}
+
+	updated, err := Apply(context.Background(), snapshot, layout)
+	if err != nil {
+		t.Fatalf("Apply returned error: %v", err)
+	}
+
+	if block := blockByIDForTest(t, updated, "block-0001"); block.Text != "第一段" {
+		t.Fatalf("first block text = %q, want untouched", block.Text)
+	}
+	heading := blockByIDForTest(t, updated, "block-0002")
+	if heading.Text != "一、标题" {
+		t.Fatalf("heading text = %q, want manual numbering text", heading.Text)
+	}
+	if !strings.Contains(heading.XML, `<w:b/>`) {
+		t.Fatalf("heading xml = %s, want heading styling", heading.XML)
+	}
+	if block := blockByIDForTest(t, updated, "block-0003"); block.Text != "第三段" {
+		t.Fatalf("third block text = %q, want untouched", block.Text)
+	}
+}
+
+func TestWriteAfterLineBreakSplitKeepsSeparateParagraphs(t *testing.T) {
+	documentXML := `<?xml version="1.0" encoding="UTF-8"?>` +
+		`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>` +
+		`<w:p><w:r><w:t>第一段</w:t></w:r><w:r><w:br/></w:r><w:r><w:t>第二段</w:t></w:r></w:p>` +
+		`<w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr>` +
+		`</w:body></w:document>`
+
+	snapshot, err := Extract(context.Background(), bytes.NewReader(docxWithDocumentXML(t, documentXML)))
+	if err != nil {
+		t.Fatalf("Extract returned error: %v", err)
+	}
+	updated, err := Apply(context.Background(), snapshot, completeLayoutFromSnapshot(snapshot))
+	if err != nil {
+		t.Fatalf("Apply returned error: %v", err)
+	}
+	var output bytes.Buffer
+	if err := Write(context.Background(), updated, &output); err != nil {
+		t.Fatalf("Write returned error: %v", err)
+	}
+
+	roundTripped, err := Extract(context.Background(), bytes.NewReader(output.Bytes()))
+	if err != nil {
+		t.Fatalf("Extract after Write returned error: %v", err)
+	}
+	if len(roundTripped.Document.Blocks) != 3 {
+		t.Fatalf("round-tripped blocks = %d, want 2 paragraph blocks and 1 section block", len(roundTripped.Document.Blocks))
+	}
+	if roundTripped.Document.Blocks[0].Text != "第一段" || roundTripped.Document.Blocks[1].Text != "第二段" {
+		t.Fatalf("round-tripped texts = %q, %q, want separate paragraphs", roundTripped.Document.Blocks[0].Text, roundTripped.Document.Blocks[1].Text)
+	}
+}
+
 func sampleDocx(t *testing.T) []byte {
 	t.Helper()
 

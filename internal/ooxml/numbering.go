@@ -241,6 +241,9 @@ func RebuildManualNumberingParagraphXML(blockXML string, text string, style stri
 	if startTagEnd == -1 || !strings.HasPrefix(blockXML, "<w:p") {
 		return "", fmt.Errorf("manual numbering edit requires paragraph XML")
 	}
+	if hasExplicitBreakElement(blockXML) {
+		return "", fmt.Errorf("manual numbering edit requires a single-line paragraph")
+	}
 
 	startTag := blockXML[:startTagEnd+1]
 	return startTag + manualNumberingParagraphProperties(style) + manualNumberingRunXML(text, style) + "</w:p>", nil

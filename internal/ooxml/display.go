@@ -40,6 +40,10 @@ func DisplayTextFromBlockXML(blockXML string, fallback string) string {
 				drawing = drawingImageRef{}
 			case "t":
 				textDepth++
+			case "br", "cr":
+				if isTextLineBreakElement(t) {
+					builder.WriteByte('\n')
+				}
 			}
 		case xml.EndElement:
 			if drawingDepth > 0 {

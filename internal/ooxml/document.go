@@ -17,6 +17,24 @@ func bodyBlocks(documentXML []byte, numberingDefinitions numberingDefinitions) (
 	blockType := ""
 	numberingState := newNumberingState(numberingDefinitions)
 
+	appendBlock := func(raw string, kind string) {
+		text := BlockText(raw)
+		numbering := numberingState.numberingInfoForBlock(raw)
+		displayText := DisplayTextFromBlockXML(raw, text)
+		if numbering != nil && numbering.ComputedLabel != "" {
+			displayText = numbering.ComputedLabel + displayText
+		}
+		blocks = append(blocks, Block{
+			ID:          fmt.Sprintf("block-%04d", len(blocks)+1),
+			Type:        BlockType(kind),
+			Text:        text,
+			DisplayText: displayText,
+			XML:         raw,
+			Numbering:   numbering,
+			Protected:   kind == string(BlockTypeSection),
+		})
+	}
+
 	for {
 		token, err := decoder.Token()
 		if err == io.EOF {
@@ -57,21 +75,17 @@ func bodyBlocks(documentXML []byte, numberingDefinitions numberingDefinitions) (
 			depth--
 			if depth == 0 && blockStart >= 0 {
 				raw := string(documentXML[blockStart:tokenEnd])
-				text := BlockText(raw)
-				numbering := numberingState.numberingInfoForBlock(raw)
-				displayText := DisplayTextFromBlockXML(raw, text)
-				if numbering != nil && numbering.ComputedLabel != "" {
-					displayText = numbering.ComputedLabel + displayText
+				if blockType == string(BlockTypeParagraph) {
+					if lines, ok := splitParagraphAtLineBreaks(raw); ok {
+						for _, line := range lines {
+							appendBlock(line, blockType)
+						}
+						blockStart = -1
+						blockType = ""
+						continue
+					}
 				}
-				blocks = append(blocks, Block{
-					ID:          fmt.Sprintf("block-%04d", len(blocks)+1),
-					Type:        BlockType(blockType),
-					Text:        text,
-					DisplayText: displayText,
-					XML:         raw,
-					Numbering:   numbering,
-					Protected:   blockType == string(BlockTypeSection),
-				})
+				appendBlock(raw, blockType)
 				blockStart = -1
 				blockType = ""
 			}
@@ -123,8 +137,11 @@ func BlockText(blockXML string) string {
 
 		switch t := token.(type) {
 		case xml.StartElement:
-			if t.Name.Local == "t" {
+			switch {
+			case t.Name.Local == "t":
 				textDepth++
+			case isTextLineBreakElement(t):
+				builder.WriteByte('\n')
 			}
 		case xml.EndElement:
 			if t.Name.Local == "t" && textDepth > 0 {
